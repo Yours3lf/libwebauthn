@@ -12,10 +12,9 @@
 
 // tests: https://github.com/duo-labs/py_webauthn/tree/master/tests
 
-//TODO change to RapidJSON once the implementation is solid
-//https://github.com/nlohmann/json
-#include "nlohmann/json.hpp"
-using json=nlohmann::json;
+// RapidJSON
+#include "Json.h"
+using json = Json;
 
 //https://github.com/aklomp/base64
 #include "base64/include/libbase64.h"
