@@ -2519,6 +2519,14 @@ bool verifyAttestationObject(
 
 } //namespace internal
 
+// Credential ids are base64url text in WebAuthn JSON, same as challenge and user.id.
+inline std::string credentialIdBase64Url(const std::vector<uint8_t>& id)
+{
+    if(id.empty())
+        return {};
+    return encodeBase64Url((const char*)id.data(), id.size());
+}
+
 bool generateSignupChallenge(
     json& j, //output 
     const std::string& rpId,
@@ -2607,7 +2615,8 @@ bool generateSignupChallenge(
 
     for(size_t c = 0; c < excludeCredentials.size(); ++c)
     {
-        response["createCredentialArgs"]["publicKey"]["excludeCredentials"][c]["id"] = excludeCredentials[c].id;
+        response["createCredentialArgs"]["publicKey"]["excludeCredentials"][c]["id"] =
+            credentialIdBase64Url(excludeCredentials[c].id);
         response["createCredentialArgs"]["publicKey"]["excludeCredentials"][c]["type"] = excludeCredentials[c].type;
         for(size_t d = 0; d < excludeCredentials[c].transports.size(); ++d)
         {
@@ -2856,9 +2865,11 @@ bool generateLoginChallenge(
         // Login clients read allowCredentials from getCredentialArgs.
         // The same list is also stored under createCredentialArgs so a reader
         // of that key still sees it. The signup create() path is unchanged.
-        response["getCredentialArgs"]["publicKey"]["allowCredentials"][c]["id"] = allowCredentials[c].id;
+        response["getCredentialArgs"]["publicKey"]["allowCredentials"][c]["id"] =
+            credentialIdBase64Url(allowCredentials[c].id);
         response["getCredentialArgs"]["publicKey"]["allowCredentials"][c]["type"] = allowCredentials[c].type;
-        response["createCredentialArgs"]["publicKey"]["allowCredentials"][c]["id"] = allowCredentials[c].id;
+        response["createCredentialArgs"]["publicKey"]["allowCredentials"][c]["id"] =
+            credentialIdBase64Url(allowCredentials[c].id);
         response["createCredentialArgs"]["publicKey"]["allowCredentials"][c]["type"] = allowCredentials[c].type;
         for(size_t d = 0; d < allowCredentials[c].transports.size(); ++d)
         {
