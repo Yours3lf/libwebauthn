@@ -812,13 +812,19 @@ AuthenticatorData parseAuthenticatorData(const std::vector<uint8_t>& authData)
 {
     AuthenticatorData ad;
 
-    if(authData.size() < 37)
+    // offset + count <= size, without wrapping. Callers treat a default
+    // AuthenticatorData (zero rpId hash, empty credential id) as parse failure.
+    size_t offset = 0;
+    auto fits = [&](size_t count) -> bool
+    {
+        return count <= authData.size() && offset <= authData.size() - count;
+    };
+
+    if(!fits(37))
     { 
         std::cerr << "auth data too small: " << authData.size() << std::endl;
-        return ad;
+        return {};
     }
-
-    uint32_t offset = 0;
 
     std::array<uint8_t, 32> rpIdHash;
     std::copy(authData.begin() + offset, authData.begin() + offset + 32, rpIdHash.begin());
@@ -827,7 +833,8 @@ AuthenticatorData parseAuthenticatorData(const std::vector<uint8_t>& authData)
     uint8_t flagBytes = authData[offset];
     offset += 1;
 
-    uint32_t signCount = *(uint32_t*)(authData.data() + offset);
+    uint32_t signCount = 0;
+    std::memcpy(&signCount, authData.data() + offset, sizeof(signCount));
     signCount = swapEndianness(signCount);
     offset += 4;
 
@@ -839,14 +846,32 @@ AuthenticatorData parseAuthenticatorData(const std::vector<uint8_t>& authData)
 
     if(flags.at())
     {
+        // Attested credential data is variable-length. Bound every read.
+        // The EdDSA workaround below edits a copy; authData is const.
+        if(!fits(16))
+        {
+            std::cerr << "auth data too small for aaguid" << std::endl;
+            return {};
+        }
         std::array<uint8_t, 16> aaguid;
         std::copy(authData.begin() + offset, authData.begin() + offset + 16, aaguid.begin());
         offset += 16;
 
-        uint16_t credentialIdLen = *(uint16_t*)(authData.data() + offset);
+        if(!fits(2))
+        {
+            std::cerr << "auth data too small for credential id length" << std::endl;
+            return {};
+        }
+        uint16_t credentialIdLen = 0;
+        std::memcpy(&credentialIdLen, authData.data() + offset, sizeof(credentialIdLen));
         credentialIdLen = swapEndianness(credentialIdLen);
         offset += 2;
 
+        if(!fits(credentialIdLen))
+        {
+            std::cerr << "credential id length runs past authenticator data" << std::endl;
+            return {};
+        }
         std::vector<uint8_t> credentialId(authData.begin() + offset, authData.begin() + offset + credentialIdLen);
         offset += credentialIdLen;
 
@@ -860,19 +885,29 @@ AuthenticatorData parseAuthenticatorData(const std::vector<uint8_t>& authData)
             0xa3, 0x01, 0x63, 0x4f, 0x4b, 0x50, 0x03, 0x27, 0x20, 0x67, 0x45, 0x64, 0x32, 0x35, 0x35, 0x31, 0x39
         };
 
-        std::array<uint8_t, 17> candidateArray;
-        std::copy(authData.begin() + offset, authData.begin() + offset + badEddsaCbor.size(), candidateArray.begin());
-
-        if(badEddsaCbor == candidateArray)
+        std::vector<uint8_t> credentialPublicKey(authData.begin() + offset, authData.end());
+        if(credentialPublicKey.size() >= badEddsaCbor.size())
         {
-            //the dark side of coding is a pathway to many abilites some consider to be... unnatural
-            *(uint8_t*)(authData.data() + offset) = 0xa4;
+            std::array<uint8_t, 17> candidateArray;
+            std::copy(credentialPublicKey.begin(), credentialPublicKey.begin() + badEddsaCbor.size(), candidateArray.begin());
+            if(badEddsaCbor == candidateArray)
+            {
+                //the dark side of coding is a pathway to many abilites some consider to be... unnatural
+                credentialPublicKey[0] = 0xa4;
+            }
         }
 
-        size_t publicKeyCborSize = getCBORByteSize((const char*)authData.data() + offset, authData.size() - offset);
-        
+        size_t publicKeyCborSize = 0;
+        if(!credentialPublicKey.empty())
+            publicKeyCborSize = getCBORByteSize((const char*)credentialPublicKey.data(), credentialPublicKey.size());
+        if(publicKeyCborSize == 0 || publicKeyCborSize > credentialPublicKey.size())
+        {
+            std::cerr << "auth data credential public key is truncated" << std::endl;
+            return {};
+        }
+
         ad.attestedCredData = {
-            aaguid, credentialId, std::vector<uint8_t>(authData.begin() + offset, authData.begin() + offset + publicKeyCborSize)
+            aaguid, credentialId, std::vector<uint8_t>(credentialPublicKey.begin(), credentialPublicKey.begin() + publicKeyCborSize)
         };
 
         offset += publicKeyCborSize;
@@ -880,7 +915,17 @@ AuthenticatorData parseAuthenticatorData(const std::vector<uint8_t>& authData)
 
     if(flags.ed())
     {
+        if(!fits(1))
+        {
+            std::cerr << "auth data extensions are truncated" << std::endl;
+            return {};
+        }
         size_t extensionCborSize = getCBORByteSize((const char*)authData.data() + offset, authData.size() - offset);
+        if(extensionCborSize == 0 || !fits(extensionCborSize))
+        {
+            std::cerr << "auth data extensions are truncated" << std::endl;
+            return {};
+        }
 
         ad.extensions = std::vector<uint8_t>(authData.begin() + offset, authData.begin() + offset + extensionCborSize);
         offset += extensionCborSize;
@@ -2808,10 +2853,16 @@ bool generateLoginChallenge(
     
     for(size_t c = 0; c < allowCredentials.size(); ++c)
     {
+        // Login clients read allowCredentials from getCredentialArgs.
+        // The same list is also stored under createCredentialArgs so a reader
+        // of that key still sees it. The signup create() path is unchanged.
+        response["getCredentialArgs"]["publicKey"]["allowCredentials"][c]["id"] = allowCredentials[c].id;
+        response["getCredentialArgs"]["publicKey"]["allowCredentials"][c]["type"] = allowCredentials[c].type;
         response["createCredentialArgs"]["publicKey"]["allowCredentials"][c]["id"] = allowCredentials[c].id;
         response["createCredentialArgs"]["publicKey"]["allowCredentials"][c]["type"] = allowCredentials[c].type;
         for(size_t d = 0; d < allowCredentials[c].transports.size(); ++d)
         {
+            response["getCredentialArgs"]["publicKey"]["allowCredentials"][c]["transports"][d] = allowCredentials[c].transports[d];
             response["createCredentialArgs"]["publicKey"]["allowCredentials"][c]["transports"][d] = allowCredentials[c].transports[d];
         }
     }
@@ -2947,15 +2998,32 @@ bool verifyLoginResponse(
         std::cout << "Signature: " << bytesToString(signature) << std::endl;
     }
 
-    DecodedPublicKey* decodedCredentialPublicKey = nullptr;
-    if(!decodeCredentialPublicKey(credentialPublicKey, &decodedCredentialPublicKey))
+    // destroyPubKey on every return, including the signature and backup-state
+    // failures below. The success path used to free the key; these returns did not.
+    struct OwnedDecodedPublicKey
+    {
+        internal::DecodedPublicKey* key = nullptr;
+
+        ~OwnedDecodedPublicKey()
+        {
+            if(key)
+                internal::destroyPubKey(key);
+        }
+
+        OwnedDecodedPublicKey() = default;
+        OwnedDecodedPublicKey(const OwnedDecodedPublicKey&) = delete;
+        OwnedDecodedPublicKey& operator=(const OwnedDecodedPublicKey&) = delete;
+    };
+
+    OwnedDecodedPublicKey decodedCredentialPublicKey;
+    if(!decodeCredentialPublicKey(credentialPublicKey, &decodedCredentialPublicKey.key))
     {
         std::cerr << "failed to decode credential public key" << std::endl;
         return false;
     }
 
     bool verified = verifySignature(
-        decodedCredentialPublicKey,
+        decodedCredentialPublicKey.key,
         signature,
         signedData
     );
@@ -2984,8 +3052,6 @@ bool verifyLoginResponse(
         isBackedUp,
         authenticatorData.flags.uv()
     };
-
-    destroyPubKey(decodedCredentialPublicKey);
 
     return true;
 }
