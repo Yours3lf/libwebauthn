@@ -221,7 +221,9 @@ int PublicKeyCrvToOpenSSLNid(PubKeyCrv crv)
         case PubKeyCrv::P384: return NID_secp384r1;
         case PubKeyCrv::P521: return NID_secp521r1;
         //case ED25519: return 0; //this EDDSA, not ECDSA so this is different
-        default: assert(0);
+        // The curve comes from the credential's COSE key, which the client sends. An
+        // unknown one asserted here (and fell off the end of the function without asserts).
+        default: return NID_undef;
     }
 }
 
@@ -275,7 +277,16 @@ struct DecodedPublicKeyEC2 : public DecodedPublicKey
         const std::vector<uint8_t>& y
     )
     {
-        EC_KEY* ec_key = EC_KEY_new_by_curve_name(PublicKeyCrvToOpenSSLNid(crv));
+        // An unsupported curve leaves pkey null, as for OKP; signature checks then refuse it.
+        const int nid = PublicKeyCrvToOpenSSLNid(crv);
+        if(nid == NID_undef)
+        {
+            std::cerr << "unsupported EC2 curve " << (int32_t)crv << std::endl;
+            return;
+        }
+        EC_KEY* ec_key = EC_KEY_new_by_curve_name(nid);
+        if(!ec_key)
+            return;
 
         BIGNUM* bn_x = BN_bin2bn(x.data(), x.size(), nullptr);
         BIGNUM* bn_y = BN_bin2bn(y.data(), y.size(), nullptr);
