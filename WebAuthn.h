@@ -2005,17 +2005,18 @@ struct Ber
         if(p >= end)
             return false;
         // X.690: the high bit marks a long-form length; the low 7 bits are the length-of-length.
+        // More length bytes than a size_t holds wrapped l, and p + l then overflowed.
         size_t l = *p++;
         if(l & 0x80)
         {
             size_t n = l & 0x7f;
             l = 0;
-            if(n == 0 || p + n > end)
+            if(n == 0 || n > sizeof(size_t) || n > (size_t)(end - p))
                 return false;
             for(size_t i = 0; i < n; ++i)
                 l = (l << 8) | *p++;
         }
-        if(p + l > end)
+        if(l > (size_t)(end - p))
             return false;
         body = p;
         len = l;
@@ -2064,12 +2065,12 @@ bool parseExplicitTag(const uint8_t*& p, const uint8_t* end, size_t& tagNum, con
     {
         size_t n = l & 0x7f;
         l = 0;
-        if(n == 0 || p + n > end)
+        if(n == 0 || n > sizeof(size_t) || n > (size_t)(end - p))
             return false;
         for(size_t i = 0; i < n; ++i)
             l = (l << 8) | *p++;
     }
-    if(p + l > end)
+    if(l > (size_t)(end - p))
         return false;
     body = p;
     bodyLen = l;
