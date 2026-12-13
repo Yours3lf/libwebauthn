@@ -62,10 +62,10 @@ struct VerifiedRegistration
     std::string aaguid;
     std::string fmt;
     std::string credType;
-    bool userVerified;
+    bool userVerified = false;
     std::string attestationObjectBase64Str;
-    bool isMultiDevice;
-    bool isBackedUp;
+    bool isMultiDevice = false;
+    bool isBackedUp = false;
 
     json toJSON()
     {
@@ -107,10 +107,10 @@ struct VerifiedRegistration
 struct VerifiedAuthentication
 {
     std::vector<uint8_t> credentialId;
-    uint32_t newSignCount;
-    bool isMultiDevice;
-    bool isBackedUp;
-    bool userVerified;
+    uint32_t newSignCount = 0;
+    bool isMultiDevice = false;
+    bool isBackedUp = false;
+    bool userVerified = false;
 };
 
 /**
@@ -362,6 +362,9 @@ struct DecodedPublicKeyRSA : public DecodedPublicKey
     }
 };
 
+// Every key is allocated as its derived type (decodeCredentialPublicKey). DecodedPublicKey has
+// no virtual destructor, so deleting through the base pointer would be undefined and would
+// hand the allocator the base's size: each case deletes through the type kty names.
 void destroyPubKey(DecodedPublicKey* pubKey)
 {
     assert(pubKey);
@@ -370,22 +373,29 @@ void destroyPubKey(DecodedPublicKey* pubKey)
     {
         case PubKeyType::OKP: 
         {
-            reinterpret_cast<DecodedPublicKeyOKP*>(pubKey)->destroy();
-            break;
+            DecodedPublicKeyOKP* key = static_cast<DecodedPublicKeyOKP*>(pubKey);
+            key->destroy();
+            delete key;
+            return;
         }
         case PubKeyType::EC2:
         {
-            reinterpret_cast<DecodedPublicKeyEC2*>(pubKey)->destroy();
-            break;
+            DecodedPublicKeyEC2* key = static_cast<DecodedPublicKeyEC2*>(pubKey);
+            key->destroy();
+            delete key;
+            return;
         }
         case PubKeyType::RSA:
         {
-            reinterpret_cast<DecodedPublicKeyRSA*>(pubKey)->destroy();
-            break;
+            DecodedPublicKeyRSA* key = static_cast<DecodedPublicKeyRSA*>(pubKey);
+            key->destroy();
+            delete key;
+            return;
         }
     }
 
-    delete pubKey;
+    // decodeCredentialPublicKey only creates the three types above.
+    assert(false);
 }
 
 /**
@@ -400,7 +410,7 @@ void destroyPubKey(DecodedPublicKey* pubKey)
 class AuthenticatorDataFlags
 {
 private: 
-    uint8_t byte;
+    uint8_t byte = 0;
 public:
     AuthenticatorDataFlags(){}
     AuthenticatorDataFlags(uint8_t b) : byte(b) {};
@@ -2708,13 +2718,12 @@ bool verifySignupResponse(
     if(clientData["challenge"] != expectedChallenge)
     {
         std::cerr << "challenges don't match" << std::endl;
-        std::cerr << "received: " << clientData["challenge"] << " != expected: " << expectedChallenge << std::endl;
         return false;
     }
 
     if(clientData["origin"] != expectedOrigin)
     {
-        std::cerr << "origin: " << clientData["origin"] << " != expected: " << expectedOrigin << std::endl;
+        std::cerr << "origin doesn't match the expected " << expectedOrigin << std::endl;
         return false;
     }
 
@@ -2737,17 +2746,7 @@ bool verifySignupResponse(
 
     if(expectedRpIdSHA256 != attestationObject.authenticatorData.rpIdHash)
     {
-        std::cerr << "auth data rpIdHash: ";
-        for(auto b : attestationObject.authenticatorData.rpIdHash)
-        {
-            std::cerr << b;
-        }
-        std::cerr << " doesn't match expected rpId Sha256: ";
-        for(auto b : expectedRpIdSHA256)
-        {
-            std::cerr << b;
-        }
-        std::cerr << std::endl;
+        std::cerr << "auth data rpIdHash doesn't match the expected rpId's SHA-256" << std::endl;
         return false;
     }
 
@@ -2953,7 +2952,7 @@ bool verifyLoginResponse(
 
     if(clientData["origin"] != expectedOrigin)
     {
-        std::cerr << "origin: " << clientData["origin"] << " != expected: " << expectedOrigin << std::endl;
+        std::cerr << "origin doesn't match the expected " << expectedOrigin << std::endl;
         return false;
     }
 
@@ -2968,17 +2967,7 @@ bool verifyLoginResponse(
 
     if(expectedRpIdSHA256 != authenticatorData.rpIdHash)
     {
-        std::cerr << "auth data rpIdHash: ";
-        for(auto b : authenticatorData.rpIdHash)
-        {
-            std::cerr << b;
-        }
-        std::cerr << " doesn't match expected rpId Sha256: ";
-        for(auto b : expectedRpIdSHA256)
-        {
-            std::cerr << b;
-        }
-        std::cerr << std::endl;
+        std::cerr << "auth data rpIdHash doesn't match the expected rpId's SHA-256" << std::endl;
         return false;
     }
 
